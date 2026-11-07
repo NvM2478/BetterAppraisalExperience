@@ -162,11 +162,18 @@ internal static class DoubleClickAppraisalPatch
 
 官方绑定情况：
 
-- `AppraisalItemType.guideItemId` 已提供 **hand / ribwich / fuel** 三类到指南物品 ID 的映射；
-- **cigarette / stamp / injector / berry** 的指南物品存在，但没有登记进 `AppraisalItemType`，需要按各 Helper 的官方 tag 绑定；
+- `AppraisalItemType.guideItemId` 是官方提供的"鉴定物品 → 指南物品 ID"绑定，已登记 **hand / ribwich / fuel**；
+- **cigarette / stamp / injector / berry** 的指南物品存在，但没有登记进 `AppraisalItemType`，按各 Helper 的官方 tag 绑定；
 - **荧光莓（葡萄）对应《荧光莓果酿发酵指南》**（`WineGuide`，`MultiPageUIManager` 书籍索引 7）。
 
-指南打开/关闭方法取自 `MiscItemDirectory` 各指南物品的 `onActivateSlotItemFunc`（即游戏里双击指南物品实际执行的代码）：
+指南打开方式：
+
+- 已知 ID：使用 `PaperUIManager` / `MultiPageUIManager` 的精确官方方法；
+- 官方新增、尚未内置映射的 `guideItemId`：调用公开的
+  `ItemSpawner.Spawn(guideItemId)` 创建官方指南物品，再执行该物品的
+  `onActivateSlotItemFunc` —— 这与游戏里双击指南物品执行的是同一个官方回调，不需要预先知道新指南的 UI。
+
+指南打开/关闭方法取自 `MiscItemDirectory` 各指南物品的 `onActivateSlotItemFunc`：
 
 | 鉴定物品 | 官方识别方式 | 指南打开 | 指南关闭 |
 |---|---|---|---|
@@ -181,8 +188,14 @@ internal static class DoubleClickAppraisalPatch
 后续兼容：
 
 - 双击进入鉴定页面：任何带 `INSPECTABLE_TAG` 的新鉴定物品都会自动生效，不需要改代码；
-- 指南自动打开：代码维护了一份"已知 guideItemId → 指南类型"字典；官方新增鉴定物品如果复用现有指南 ID，会自动命中；
-- 全新的指南 UI/ID 仍需要在 `AppraisalGuideBridge` 中加一行映射（目前 7 类已全部覆盖）。
+- 指南自动打开：官方新增鉴定物品只要填写 `guideItemId`，就会通过
+  `ItemSpawner.Spawn` + 指南物品官方 `onActivateSlotItemFunc` 自动打开，不需要改代码；
+- 指南关闭：
+  - 已知 7 类使用精确官方关闭方法；
+  - 未知新指南在打开前后对 `PaperUIManager.paperUIGroup` 做 UI 快照，关闭新出现的 Paper 面板；
+    若新指南使用 `MultiPageUIManager`，调用其官方 `CloseUI()`；
+  - 若新指南使用完全独立的 UI 管理器、既不进 Paper 组也不进 MultiPage，则无法自动关闭，会写日志提示。
+- 如果官方新增物品既没有 `guideItemId`、也没有已知 tag，双击鉴定仍然生效，只是不自动打开指南。
 
 挂接点：
 
@@ -247,6 +260,9 @@ BetterAppraisalExperience/
 | 游戏更新导致类/方法改名 | Harmony 按名称解析，失败时补丁不生效并写日志，不崩溃；更新目标版本号后重新验证 |
 | 与其它鉴定类 Mod 冲突 | 本 Mod 只调用原版 `Target` 链路，不修改 `InspectionUIManager` 实现；进行共存测试 |
 | 指南窗口被鉴定 UI 遮挡或层级不对 | 实测确认；如果不可见，调整打开时机或改用指南物品自身的官方激活回调 |
+| 官方新增指南的激活回调依赖 `GameInventory/SlotMarker` 参数 | 动态打开时传入 `null`；回调异常会记录日志并回退，不影响鉴定主流程 |
+| 新指南 UI 完全独立于 `PaperUIManager/MultiPageUIManager` | 打开可自动；关闭只能记录日志提示，需要按新 UI 补关闭逻辑 |
+| 动态关闭使用 Paper 面板快照 + `SetActive(false)` | 仅用于未知新指南；已知 7 类仍走官方关闭方法 |
 | MultiPage 指南书籍索引随版本变化 | 索引 0/4/6/7 来自 `MiscItemDirectory` 指南物品的官方激活回调；版本更新后重新核对 |
 | 玩家在鉴定前手动打开了别的指南 | 只关闭本 Mod 自动打开的那一个；不主动关闭玩家自己打开的指南 |
 | 指南开关方法改名 | 调用处全部用公开方法；补丁异常会写日志并回退，不影响鉴定主流程 |
@@ -283,8 +299,10 @@ BetterAppraisalExperience/
 | `ModManifest` | `ID / Name / Author / ModVersion / Description / GameVersions / Prerequisites / Assemblies / Capabilities` |
 | `AppraisalItemRegistry.Find(GameItem)` | public static |
 | `AppraisalItemType.guideItemId` | public 字段 |
-| `PaperUIManager` | public；`Open/CloseCigaretteGuide`、`Open/CloseStampGuide`、`Open/CloseInjectorGuide` public |
-| `MultiPageUIManager` | public；`OpenUI(int)`、`CloseUI()` public |
+| `ItemSpawner.Spawn(string itemID)` | public static；按物品 ID 创建官方物品 |
+| `GameItem.onActivateSlotItemFunc` | public（继承自 `GameItemFunc`）；双击指南物品执行的官方回调 |
+| `PaperUIManager` | public；`Open/CloseCigaretteGuide`、`Open/CloseStampGuide`、`Open/CloseInjectorGuide` public；`paperUIGroup` public |
+| `MultiPageUIManager` | public；`OpenUI(int)`、`CloseUI()` public；`panel` public |
 | 指南 tag | `InsCigaretteHelper.CIGARETTE_TAG`、`InsStampHelper.FOOD_STAMP_TAG`、`InsInjectorHelper.INS_INJECTOR_TAG`、`RibwichHelper.RIBWICH_TAG`、`PlasmaHelper.PLASMA_CELL_TAG`、`AppHandHelper.HAND_TAG`、`WineHelper.BERRY_TAG` 均 public static |
 
 补充说明：

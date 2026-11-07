@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine;
 
 namespace BetterAppraisalExperience;
 
@@ -7,15 +8,16 @@ namespace BetterAppraisalExperience;
 /// 鉴定页面与游戏内置指南的桥接。
 ///
 /// 官方绑定：
-///   · AppraisalItemType.guideItemId 提供指南物品 ID（hand / ribwich / fuel 已登记）；
-///   · cigarette / stamp / injector / berry 没有登记进 AppraisalItemType，使用各 Helper 的官方 tag 绑定；
-///   · 荧光莓（葡萄）对应《荧光莓果酿发酵指南》（WineGuide）。
+///   · AppraisalItemType.guideItemId 是官方提供的"鉴定物品 → 指南物品 ID"绑定；
+///   · 已知 ID 使用精确的官方开关方法；
+///   · 未知新 ID 用 ItemSpawner.Spawn(guideItemId) 创建官方指南物品，
+///     再执行该物品的 onActivateSlotItemFunc —— 即游戏里双击指南物品时执行的同一个官方回调。
 ///
-/// 打开/关闭全部复用游戏指南物品"双击激活"回调实际调用的官方方法：
-///   · PaperUIManager.OpenCigaretteGuide / CloseCigaretteGuide
-///   · PaperUIManager.OpenStampGuide / CloseStampGuide
-///   · PaperUIManager.OpenInjectorGuide / CloseInjectorGuide
-///   · MultiPageUIManager.OpenUI(index) / CloseUI()
+/// 关闭：
+///   · 已知指南使用 PaperUIManager / MultiPageUIManager 的精确官方关闭方法；
+///   · 未知新指南通过打开前后的 UI 快照关闭新出现的 Paper 面板；若新指南使用
+///     MultiPageUIManager，则调用其官方 CloseUI。
+///
 /// 不修改任何指南内容或鉴定规则。
 /// </summary>
 internal static class AppraisalGuideBridge
@@ -26,7 +28,7 @@ internal static class AppraisalGuideBridge
     private const int HandGuideBookIndex = 6;
     private const int BerryGuideBookIndex = 7; // 荧光莓果酿发酵指南（WineGuide）
 
-    // 已知官方 guideItemId → 指南类型。新增官方鉴定物品若复用这些指南 ID，会自动生效。
+    // 已知官方 guideItemId → 指南类型，用于精确的官方开关。
     private static readonly Dictionary<string, AppraisalGuideKind> GuideIdKinds =
         new Dictionary<string, AppraisalGuideKind>(StringComparer.Ordinal)
         {
@@ -38,98 +40,252 @@ internal static class AppraisalGuideBridge
             ["injector_guide"] = AppraisalGuideKind.Injector,
         };
 
-    private static AppraisalGuideKind _autoOpened = AppraisalGuideKind.None;
+    private static OpenedGuide? _autoOpened;
 
     internal static void SyncForItem(GameItem item)
     {
         var next = Resolve(item);
+        CloseAutoGuide();
 
-        if (_autoOpened != AppraisalGuideKind.None)
-        {
-            Close(_autoOpened);
-            _autoOpened = AppraisalGuideKind.None;
-        }
-
-        if (next == AppraisalGuideKind.None)
+        if (next == null)
         {
             return;
         }
 
-        if (Open(next))
+        var opened = next.Kind != AppraisalGuideKind.None
+            ? OpenKnown(next.Kind)
+            : OpenDynamic(next.GuideItemId ?? string.Empty);
+
+        if (opened != null)
         {
-            _autoOpened = next;
-            ModLog.Info($"已自动打开鉴定指南：{next}");
+            _autoOpened = opened;
         }
     }
 
     internal static void CloseAutoGuide()
     {
-        if (_autoOpened == AppraisalGuideKind.None)
+        var opened = _autoOpened;
+        if (opened == null)
         {
             return;
         }
 
-        var kind = _autoOpened;
-        _autoOpened = AppraisalGuideKind.None;
-        Close(kind);
+        _autoOpened = null;
+        Close(opened);
     }
 
-    private static AppraisalGuideKind Resolve(GameItem item)
+    private static GuideTarget? Resolve(GameItem item)
     {
         if (item == null)
         {
-            return AppraisalGuideKind.None;
+            return null;
         }
 
         // 1) 官方绑定：AppraisalItemType.guideItemId。
-        //    已登记的有 hand / ribwich / fuel；若官方以后新增鉴定物品并复用这些指南 ID，会自动命中。
         var type = AppraisalItemRegistry.Find(item);
-        if (type != null && !string.IsNullOrEmpty(type.guideItemId) &&
-            GuideIdKinds.TryGetValue(type.guideItemId, out var boundKind))
+        if (type != null && !string.IsNullOrEmpty(type.guideItemId))
         {
-            return boundKind;
+            if (GuideIdKinds.TryGetValue(type.guideItemId, out var kind))
+            {
+                return new GuideTarget(kind, type.guideItemId);
+            }
+
+            // 官方新增、尚未内置映射的新指南：动态执行指南物品自己的官方激活回调。
+            return new GuideTarget(AppraisalGuideKind.None, type.guideItemId);
         }
 
         // 2) 未登记到 AppraisalItemType 的鉴定物品：用各自 Helper 的官方 tag 绑定。
         if (item.IsTag(InsCigaretteHelper.CIGARETTE_TAG))
         {
-            return AppraisalGuideKind.Cigarette;
+            return new GuideTarget(AppraisalGuideKind.Cigarette, null);
         }
 
         if (item.IsTag(InsStampHelper.FOOD_STAMP_TAG))
         {
-            return AppraisalGuideKind.Stamp;
+            return new GuideTarget(AppraisalGuideKind.Stamp, null);
         }
 
         if (item.IsTag(InsInjectorHelper.INS_INJECTOR_TAG))
         {
-            return AppraisalGuideKind.Injector;
+            return new GuideTarget(AppraisalGuideKind.Injector, null);
         }
 
         // 荧光莓（葡萄）对应《荧光莓果酿发酵指南》。
         if (item.IsTag(WineHelper.BERRY_TAG))
         {
-            return AppraisalGuideKind.Berry;
+            return new GuideTarget(AppraisalGuideKind.Berry, null);
         }
 
         // 3) 兜底：registry 未返回时，用官方 tag 识别 3 类价值鉴定物品。
         if (item.IsTag(AppHandHelper.HAND_TAG))
         {
-            return AppraisalGuideKind.Hand;
+            return new GuideTarget(AppraisalGuideKind.Hand, null);
         }
 
         if (item.IsTag(PlasmaHelper.PLASMA_CELL_TAG))
         {
-            return AppraisalGuideKind.Fuel;
+            return new GuideTarget(AppraisalGuideKind.Fuel, null);
         }
 
         if (item.IsTag(RibwichHelper.RIBWICH_TAG))
         {
-            return AppraisalGuideKind.Ribwich;
+            return new GuideTarget(AppraisalGuideKind.Ribwich, null);
         }
 
         // 未知鉴定物品：不打开指南；双击进入鉴定页面本身仍然自动生效。
-        return AppraisalGuideKind.None;
+        return null;
+    }
+
+    private static OpenedGuide? OpenKnown(AppraisalGuideKind kind)
+    {
+        return Open(kind) ? new OpenedGuide(kind) : null;
+    }
+
+    /// <summary>
+    /// 动态打开：用官方 ItemSpawner 创建 guideItemId 对应的指南物品，
+    /// 再执行该物品的官方激活回调（与双击指南物品一致）。
+    /// </summary>
+    private static OpenedGuide? OpenDynamic(string guideItemId)
+    {
+        if (string.IsNullOrEmpty(guideItemId))
+        {
+            return null;
+        }
+
+        try
+        {
+            var guide = ItemSpawner.Spawn(guideItemId);
+            if (guide == null)
+            {
+                ModLog.Warn($"无法创建指南物品：{guideItemId}");
+                return null;
+            }
+
+            var activate = guide.onActivateSlotItemFunc;
+            if (activate == null)
+            {
+                ModLog.Warn($"指南物品没有激活回调：{guideItemId}");
+                return null;
+            }
+
+            var paper = PaperUIManager.Instance;
+            var multiPage = MultiPageUIManager.Instance;
+            var paperBefore = SnapshotPaper(paper);
+            var multiPageWasOpen = IsMultiPageOpen(multiPage);
+
+            activate(guide, null, null);
+
+            var newPanels = DiffNewPanels(paper, paperBefore);
+            var multiPageOpened = !multiPageWasOpen && IsMultiPageOpen(multiPage);
+
+            ModLog.Info($"已通过官方指南激活回调打开指南：{guideItemId}");
+            return new OpenedGuide(AppraisalGuideKind.None)
+            {
+                GuideItemId = guideItemId,
+                OpenedPanels = newPanels,
+                OpenedMultiPage = multiPageOpened,
+            };
+        }
+        catch (Exception ex)
+        {
+            ModLog.Error($"动态打开指南失败（{guideItemId}）：{ex}");
+            return null;
+        }
+    }
+
+    private static void Close(OpenedGuide opened)
+    {
+        if (opened.Kind != AppraisalGuideKind.None)
+        {
+            CloseKnown(opened.Kind);
+            return;
+        }
+
+        CloseDynamic(opened);
+    }
+
+    private static void CloseDynamic(OpenedGuide opened)
+    {
+        try
+        {
+            if (opened.OpenedMultiPage)
+            {
+                var multiPage = MultiPageUIManager.Instance;
+                if (multiPage != null)
+                {
+                    multiPage.CloseUI();
+                }
+            }
+
+            if (opened.OpenedPanels != null)
+            {
+                for (var i = 0; i < opened.OpenedPanels.Count; i++)
+                {
+                    var panel = opened.OpenedPanels[i];
+                    if (panel != null)
+                    {
+                        panel.SetActive(false);
+                    }
+                }
+
+                ModLog.Info($"已关闭自动打开的新指南：{opened.GuideItemId}");
+                return;
+            }
+
+            if (!opened.OpenedMultiPage)
+            {
+                ModLog.Warn($"新指南 UI 不在 PaperUIManager/MultiPageUIManager 中，无法自动关闭：{opened.GuideItemId}");
+            }
+        }
+        catch (Exception ex)
+        {
+            ModLog.Error($"动态关闭指南失败（{opened.GuideItemId}）：{ex}");
+        }
+    }
+
+    private static Dictionary<GameObject, bool>? SnapshotPaper(PaperUIManager? paper)
+    {
+        if (paper == null || paper.paperUIGroup == null)
+        {
+            return null;
+        }
+
+        var snapshot = new Dictionary<GameObject, bool>();
+        foreach (Transform child in paper.paperUIGroup.transform)
+        {
+            snapshot[child.gameObject] = child.gameObject.activeSelf;
+        }
+
+        return snapshot;
+    }
+
+    private static List<GameObject>? DiffNewPanels(PaperUIManager? paper, Dictionary<GameObject, bool>? before)
+    {
+        if (paper == null || paper.paperUIGroup == null)
+        {
+            return null;
+        }
+
+        var panels = new List<GameObject>();
+        foreach (Transform child in paper.paperUIGroup.transform)
+        {
+            var panel = child.gameObject;
+            var wasActive = before != null &&
+                            before.TryGetValue(panel, out var state) &&
+                            state;
+
+            if (panel.activeSelf && !wasActive)
+            {
+                panels.Add(panel);
+            }
+        }
+
+        return panels.Count > 0 ? panels : null;
+    }
+
+    private static bool IsMultiPageOpen(MultiPageUIManager? multiPage)
+    {
+        return multiPage != null && multiPage.panel != null && multiPage.panel.activeSelf;
     }
 
     private static bool Open(AppraisalGuideKind kind)
@@ -218,7 +374,7 @@ internal static class AppraisalGuideBridge
         }
     }
 
-    private static void Close(AppraisalGuideKind kind)
+    private static void CloseKnown(AppraisalGuideKind kind)
     {
         switch (kind)
         {
@@ -266,6 +422,35 @@ internal static class AppraisalGuideBridge
                 break;
             }
         }
+    }
+
+    private sealed class OpenedGuide
+    {
+        internal OpenedGuide(AppraisalGuideKind kind)
+        {
+            Kind = kind;
+        }
+
+        internal AppraisalGuideKind Kind { get; }
+
+        internal string? GuideItemId { get; init; }
+
+        internal List<GameObject>? OpenedPanels { get; init; }
+
+        internal bool OpenedMultiPage { get; init; }
+    }
+
+    private sealed class GuideTarget
+    {
+        internal GuideTarget(AppraisalGuideKind kind, string? guideItemId)
+        {
+            Kind = kind;
+            GuideItemId = guideItemId;
+        }
+
+        internal AppraisalGuideKind Kind { get; }
+
+        internal string? GuideItemId { get; }
     }
 }
 
