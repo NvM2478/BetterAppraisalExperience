@@ -1,0 +1,33 @@
+[h1]更好的鉴定体验 / Better Appraisal Experience[/h1]
+
+拥有放大镜时，双击可鉴定物品即可直接打开鉴定页面，不再需要把放大镜拖到物品上。
+
+- 只对可鉴定物品（放大镜可使用的物品）生效，其他物品的双击保持游戏原版
+- 打开鉴定页面时自动打开对应指南，关闭时同步关闭（机械手/三明治/等离子匣/香烟/食品券/注射器，以及荧光莓对应的《荧光莓果酿发酵指南》）
+- 复用游戏原版"放大镜对目标使用"的逻辑
+- 指南开关使用游戏原版方法，不复制、不修改指南内容
+- 不修改鉴定规则、数值、掉落或存档
+- 原版拖拽放大镜的方式仍然可用
+
+[h2]需求 / Requirements[/h2]
+Probably Stolen 0.46D
+
+[h2]安装 / Install[/h2]
+在 Steam 创意工坊订阅，进入游戏标题画面的 Mods 菜单启用，然后重启游戏。
+
+Subscribe on the Steam Workshop, enable the mod from the Mods menu on the title screen, then restart the game.
+
+[h2]说明 / Notes[/h2]
+本 Mod 不重写任何游戏判断：是否拥有放大镜、能否进入鉴定模式、物品能否被鉴定，全部调用游戏自身的公开接口。
+
+This mod does not reimplement any game rule. Ownership, mode entry and target validity all use the game's own public APIs.
+
+[hr][/hr]
+
+[b]Better Appraisal Experience[/b]
+
+Double-click an appraisable item while you own the magnifying glass to open its appraisal screen directly — no more dragging the magnifying glass onto the item.
+
+- Reuses the game's original magnifier-target logic
+- Does not change appraisal rules, values, drops or saves
+- The original drag interaction still works
