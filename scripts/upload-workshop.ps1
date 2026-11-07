@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     通过 Steam 官方 UGC 流程（steamcmd + workshop_build_item）发布创意工坊物品。

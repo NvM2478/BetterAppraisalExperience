@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     构建 BetterAppraisalExperience 并部署到游戏本地 Mods 目录。
@@ -8,16 +8,17 @@
 #>
 param(
     [string]$GameDir = "D:\app\Steam\steamapps\common\Probably Stolen",
-    [string]$Configuration = "Release"
+    [string]$Configuration = "Release",
+    [string]$Dotnet = "dotnet"
 )
 
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $projectFile = Join-Path $projectRoot "BetterAppraisalExperience.csproj"
-& dotnet build $projectFile -c $Configuration
+& $Dotnet build $projectFile -c $Configuration
 if ($LASTEXITCODE -ne 0) {
-    throw "构建失败，请先安装 .NET SDK。"
+    throw "构建失败，请先安装 .NET SDK，或用 -Dotnet 指定 dotnet.exe 完整路径。"
 }
 
 $builtDll = Join-Path $projectRoot "bin\$Configuration\BetterAppraisalExperience.dll"

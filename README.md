@@ -38,6 +38,12 @@ dotnet build .\BetterAppraisalExperience.csproj -c Release
 .\scripts\deploy.ps1
 ```
 
+如果 `dotnet` 不在 PATH（例如 Scoop 安装），用 `-Dotnet` 指定完整路径：
+
+```powershell
+.\scripts\deploy.ps1 -Dotnet "D:\app_code\scoop\apps\dotnet-sdk\current\dotnet.exe"
+```
+
 脚本会复制 `BetterAppraisalExperience.dll` 与 `manifest.xml` 到：
 
 ```

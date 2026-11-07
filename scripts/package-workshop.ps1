@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     构建 Release 并生成 Steam 创意工坊上传内容目录。
@@ -11,7 +11,8 @@
 #>
 param(
     [string]$Configuration = "Release",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [string]$Dotnet = "dotnet"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,9 +26,9 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $projectRoot ".workshop\BetterAppraisalExperience"
 }
 
-& dotnet build $projectFile -c $Configuration
+& $Dotnet build $projectFile -c $Configuration
 if ($LASTEXITCODE -ne 0) {
-    throw "构建失败。"
+    throw "构建失败，请先安装 .NET SDK，或用 -Dotnet 指定 dotnet.exe 完整路径。"
 }
 
 if (-not (Test-Path -LiteralPath $builtDll)) {
