@@ -3,17 +3,17 @@
   <ID>BetterAppraisalExperience</ID>
   <Name>更好的鉴定体验 / Better Appraisal Experience</Name>
   <Author>BrownSword</Author>
-  <ModVersion>0.1.0</ModVersion>
+  <ModVersion>1.0.0</ModVersion>
   <Description><![CDATA[
 拥有放大镜时，双击可鉴定物品即可直接打开鉴定页面，不再需要把放大镜拖到物品上。其他物品的双击行为不受影响。
 
-打开鉴定页面时会自动打开对应指南（机械手/三明治/等离子匣/香烟/食品券/注射器，以及荧光莓对应的《荧光莓果酿发酵指南》），关闭鉴定页面时同步关闭。官方后续新增鉴定物品只要填写 guideItemId 绑定，也会自动打开对应指南。
+打开鉴定页面时会自动打开对应指南（机械手/三明治/等离子匣/香烟/食品券/注射器，以及荧光莓对应的《荧光莓果酿发酵指南》），关闭鉴定页面时同步关闭；关闭指南时也会同步关闭鉴定页面。官方后续新增鉴定物品只要填写 guideItemId 绑定，也会自动打开对应指南。
 
 本 Mod 不修改游戏原有规则：是否拥有放大镜、能否进入鉴定模式、物品能否被鉴定，全部调用游戏自身的公开接口；只在双击物品时把原版"放大镜对目标使用"的动作接上。指南开关同样调用游戏原版方法。
 
 Double-click an appraisable item while you own the magnifying glass to open its appraisal screen directly, instead of dragging the magnifying glass onto the item. Other items keep their original double-click behavior.
 
-The matching in-game guide opens automatically with the appraisal screen (hand / ribwich / plasma cell / cigarette / food stamp / injector, plus the glow berry fermentation guide for berries) and closes with it.
+The matching in-game guide opens automatically with the appraisal screen (hand / ribwich / plasma cell / cigarette / food stamp / injector, plus the glow berry fermentation guide for berries) and closes with it. Closing the guide also closes the appraisal screen.
 
 The mod does not reimplement any game rule. Ownership, mode entry and target validity all use the game's own public APIs; it only routes the existing double-click input to the original magnifier-target action. Guides are opened and closed through the game's own guide methods.
   ]]></Description>

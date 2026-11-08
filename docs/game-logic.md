@@ -30,23 +30,23 @@
   - `MAGNIFYING_GLASS`（`ToolDirectory.MAGNIFYING_GLASS`）
   - `IMPORTANT_TAG`
   - `CAN_USE_ON_NON_OWNED_TAG`
+- `MAGNIFYING_GLASS` 标签也被打标签机（labeler）使用，因此不能只靠标签判断"这是放大镜"。
 - 官方"玩家拥有物品"查询：
   - `EmporiumEntry.Instance.GetAllOwnedItemsByTag(string tag)`（public）
   - 内部走 `GetAllOwnedItems(false, true)`，覆盖主库存、后台库存与 afterhour。
-  - 本 Mod 用它 + `ToolDirectory.MAGNIFYING_GLASS` 判断是否拥有放大镜，不自行扫描背包。
+  - 本 Mod 用它拿到候选工具，再按官方物品 ID `identifier == "magnifier"` 精确筛选，不自行扫描背包。
 
-### 2.2 进入鉴定模式
+### 2.2 原版商店放大镜/瞄准模式（本 Mod 不使用）
 
-- 场景中的放大镜对象 `StoreMagnifyingGlass : TooltipInterface`，`OnClick()`（public）：
-  1. `CanEnterMode()`（public）判断能否进入：
-     - `PlayerStore.Instance.currentClientInstance != null`
-     - 不在 `isClientBeingArrested`
-     - 不在 `isHandlingShootout`
-  2. `StoreUIManager.Instance.EnterMagnifyingMode()`（public）：
-     - 内部再次检查 `isMagnifyingMode` / `isShootingMode` / `currentClientInstance`
-     - 播放黑屏序列 `StartBlackscreenSequence(...)`，完成后设置公开字段 `StoreUIManager.isMagnifyingMode = true`
-     - 激活 `shootingCamera`、`magnifyingScreen`，关闭常规库存 UI
-- 本 Mod **不重写**上述任何判断，只调用 `CanEnterMode` / `OnClick`。
+- 场景对象 `StoreMagnifyingGlass : TooltipInterface` 的 `OnClick()`（public）会进入
+  `StoreUIManager.EnterMagnifyingMode()`：
+  - `CanEnterMode()` 要求 `PlayerStore.Instance.currentClientInstance != null`
+    （当前必须有客人），且不在被捕/枪战状态；
+  - 该模式会播放黑屏序列、切到 `shootingCamera`、调用 `DialogUIManager.SetShootingMode()`，
+    并关闭常规库存 UI。
+- 这条路径是商店的"放大镜/瞄准"模式，**不等于**原版"把放大镜拖到物品上"的鉴定动作；
+  它会带出客户限制和瞄准相关相机效果。
+- 本 Mod **不调用** `CanEnterMode` / `OnClick` / `EnterMagnifyingMode`，避免客户限制和瞄准效果。
 
 ### 2.3 "把放大镜拖到物品上"实际做了什么
 
@@ -72,6 +72,20 @@
   - 若目标带 `APPRAISAL_ITEM`，打开 `appraisalPanel`
 - 现有工坊 Mod《鉴定优化》`AppraisalOptimize` patch 的正是 `InspectionUIManager.OpenUI / OnInspectItem / Update`，
   因此本 Mod 走原版 `GameItem.Target` 调用后，会自然经过它的 UI 增强，兼容性较好。
+
+### 2.5 工具选择陷阱：放大镜 vs 打标签机
+
+- `ToolDirectory.CreateLabeler` **也启用 `MAGNIFYING_GLASS` 标签**，并由
+  `LabelerHelper.InitLabelerItem` 加上 `LABELER_TAG`。
+- 香烟是可贴标签物品，打标签机也能通过 `GameItem.MayTarget/CanTarget`；
+  如果只按 `MAGNIFYING_GLASS` 标签取第一个候选，可能选中打标签机，
+  从而调用 `LabelerHelper.OnTargetItem` → `LabelerUIManager.OpenUI`，打开打标签界面。
+- 精确识别放大镜的方式：
+  - `ToolDirectory.InitDirectory` 注册的官方物品 ID 是 `"magnifier"`；
+  - `Directory<T>.Create(id)` 会把该 ID 写入 `GameItem.identifier`；
+  - 玩家身上的放大镜都通过这个注册表创建。
+- 因此 `FindUsableMagnifier` 先按 `identifier == "magnifier"` 精确筛选，再调用
+  原版 `MayTarget/CanTarget`；打标签机和未来新增的其它工具都不会被误选。
 
 ## 3. 原版双击链路
 
@@ -111,52 +125,51 @@ internal static class DoubleClickAppraisalPatch
               ├─ 0. 只接管可鉴定物品：
               │     item.IsTag(InspectableHelper.INSPECTABLE_TAG)
               │     否则直接返回 false，其他物品的双击完全走原版
-              ├─ 1. 官方查询玩家是否拥有放大镜
+              ├─ 1. 官方查询玩家拥有的候选工具
               │     EmporiumEntry.Instance.GetAllOwnedItemsByTag(
               │         ToolDirectory.MAGNIFYING_GLASS)
+              ├─ 1.5 按官方物品 ID 精确筛选放大镜
+              │     candidate.identifier == "magnifier"
+              │     （打标签机也带 MAGNIFYING_GLASS 标签，不能只靠标签）
               ├─ 2. 官方判断目标是否可用
               │     magnifier.MayTarget(item) && magnifier.CanTarget(item)
-              ├─ 3. 已在鉴定模式 → magnifier.Target(item)
-              └─ 4. 未在鉴定模式
-                    ├─ StoreMagnifyingGlass glass = FindObjectOfType<...>()
-                    ├─ glass.CanEnterMode()   // 原版判断：客户/被捕/枪战
-                    ├─ PendingAppraisalDriver.Begin(magnifier, item)
-                    └─ glass.OnClick()        // 原版进入流程（黑屏序列）
-                          └─ 等待 StoreUIManager.isMagnifyingMode == true
-                              └─ magnifier.Target(item)
-                                  └─ InspectionUIManager.OnInspectItem(item)
-                                      └─ Postfix: AppraisalGuideBridge.SyncForItem(item)
-                                          ├─ 官方 AppraisalItemType.guideItemId / 官方 tag 解析指南
-                                          └─ 调用 PaperUIManager / MultiPageUIManager 的官方开/关方法
+              └─ 3. 直接执行原版目标动作
+                    magnifier.Target(item)
+                      └─ ToolDirectory.CreateMagnifier 注册的 onThisTargetItemFunc
+                          └─ InspectionUIManager.OnInspectItem(item)
+                              └─ Postfix: AppraisalGuideBridge.SyncForItem(item)
+                                  ├─ 官方 AppraisalItemType.guideItemId / 官方 tag 解析指南
+                                  ├─ 调用 PaperUIManager / MultiPageUIManager 的官方开/关方法
+                                  └─ 给指南面板挂 GuidePanelWatcher（仅事件，无 Update）
 ```
+
+关键：**不进入** `StoreUIManager` 的放大镜/瞄准模式，因此不需要客人，也不会切到 `shootingCamera`。
 
 ### 4.3 官方接口清单
 
 | 判断/动作 | 使用的官方接口 | 可见性 |
 |---|---|---|
 | 目标是否为可鉴定物品 | `GameItem.IsTag(InspectableHelper.INSPECTABLE_TAG)`（与放大镜自身 `mayThisTargetItemFunc` 的判定相同） | public |
-| 玩家是否拥有放大镜 | `EmporiumEntry.Instance.GetAllOwnedItemsByTag` | public |
+| 玩家是否拥有放大镜 | `EmporiumEntry.Instance.GetAllOwnedItemsByTag` + `GameItem.identifier == "magnifier"` | public |
 | 放大镜 tag | `ToolDirectory.MAGNIFYING_GLASS` | public static |
-| 能否进入鉴定模式 | `StoreMagnifyingGlass.CanEnterMode()` | public |
-| 进入鉴定模式 | `StoreMagnifyingGlass.OnClick()`（兜底：`StoreUIManager.Instance.EnterMagnifyingMode()`） | public |
 | 目标是否可鉴定/可用 | `GameItem.MayTarget` / `GameItem.CanTarget` | public |
 | 执行鉴定 | `GameItem.Target` | public |
 | 双击动作入口 | `ItemMouseDoubleClickHandler.DoubleClickAction` | private（Harmony 挂接） |
-| 等待模式完成 | `StoreUIManager.Instance.isMagnifyingMode` | public |
 | 官方指南绑定 | `AppraisalItemType.guideItemId`（hand / ribwich / fuel） | public |
 | 指南开关 | `PaperUIManager.Open/Close*Guide`；`MultiPageUIManager.OpenUI/CloseUI` | public |
+| 指南关闭观察 | `GuidePanelWatcher.OnDisable` 挂到 `PaperUIManager`/`MultiPageUIManager` 的公开面板 | public 面板 |
 
 ### 4.4 本 Mod 没有重写的逻辑
 
 - **只对可鉴定物品生效**：用游戏官方 tag 常量 `InspectableHelper.INSPECTABLE_TAG` 与 `GameItem.IsTag` 判断；
   其他物品完全不接管，双击行为保持原版。这个判定与放大镜自身的 `mayThisTargetItemFunc` 相同，不是新增规则。
 - 不扫描背包、不判断物品归属（由 `GetAllOwnedItemsByTag` 判断）。
-- 不判断是否有客户、是否被捕、是否枪战（由 `CanEnterMode` / `EnterMagnifyingMode` 判断）。
+- 不进入商店放大镜/瞄准模式，因此不涉及客户、被捕、枪战或 `shootingCamera` 切换。
 - 不自行计算双击间隔、点击位置、命中对象（由游戏原生 `ItemMouseDoubleClickHandler` 判断）。
 - 指南内容不复制、不改写；只调用游戏指南物品"双击激活"回调实际调用的官方开关方法。
 - 不修改鉴定规则、价格、品质、赝品判定、掉落或存档。
 
-代码中只保留必要防御：空引用、Unity 对象失效、等待超时、异常回退原版双击。
+代码中只保留必要防御：空引用、Unity 对象失效、异常回退原版双击、事件触发的状态判空。
 
 ### 4.5 鉴定页面 ↔ 内置指南联动
 
@@ -201,10 +214,34 @@ internal static class DoubleClickAppraisalPatch
 
 - `InspectionUIManager.OnInspectItem` **Postfix**：按当前鉴定物品打开对应指南；
 - `InspectionUIManager.CloseUI` **Postfix**：关闭本 Mod 自动打开的指南；
-- `StoreUIManager.ExitMagnifyingMode` **Postfix**：退出鉴定模式时兜底关闭指南；
+- `GuidePanelWatcher.OnDisable`：指南面板关闭时反向关闭鉴定页；
+- `StoreUIManager.ExitMagnifyingMode` **Postfix**：原始放大镜模式的兜底关闭；
 - Mod 禁用时关闭本 Mod 自动打开的指南。
 
 只关闭"本 Mod 自动打开"的那一个指南，不主动关闭玩家自己打开的其他指南。
+
+### 4.6 双向同步：关闭指南 → 关闭鉴定页
+
+不逐帧轮询，改用 Unity 的事件：
+
+1. 打开指南后，把对应面板登记到 `OpenedGuide.TrackedPanels`：
+   - 香烟/食品券/注射器：各自的 `PaperUIManager` 指南面板；
+   - 机械手/三明治/等离子匣/荧光莓：`MultiPageUIManager.panel`；
+   - 动态新指南：打开前后 `paperUIGroup` 快照中新增的 Paper 面板，以及被打开的 MultiPage 面板。
+2. 给每个面板挂 `GuidePanelWatcher`（若还没有）。
+3. 面板被关闭/父级禁用/销毁时，Unity 调用 `GuidePanelWatcher.OnDisable()`。
+4. `AppraisalGuideBridge.OnGuidePanelDeactivated()`：
+   - `_autoOpened == null` → 忽略（本 Mod 自己关闭指南时，状态已先清空）；
+   - 还有任一受观察面板 active → 继续等待；
+   - 全部关闭 → 清空 `_autoOpened`，若 `InspectionUIManager.panel.activeSelf` 则调用官方 `InspectionUIManager.CloseUI()`。
+
+防递归：
+
+- `CloseAutoGuide()` / `SyncForItem()` 在主动关闭旧指南前先置空 `_autoOpened`；
+- 外部关闭时先置空再 `CloseUI()`，`CloseUI` Postfix 的 `CloseAutoGuide()` 变成 no-op；
+- 切换物品时旧面板的 `OnDisable` 不会误关新鉴定页。
+
+没有 `Update`，事件只在面板真正关闭时触发，性能开销可忽略。
 
 ## 5. 工程结构
 
@@ -218,7 +255,7 @@ BetterAppraisalExperience/
 │  ├─ AppraisalBridge.cs              # 只调用官方接口的桥接
 │  ├─ AppraisalGuideBridge.cs         # 鉴定页 ↔ 官方指南开关
 │  ├─ InspectionGuidePatches.cs       # OnInspectItem / CloseUI / ExitMagnifyingMode 挂接
-│  ├─ PendingAppraisalDriver.cs       # 等待 isMagnifyingMode 后 Target
+│  ├─ GuidePanelWatcher.cs            # 面板 OnDisable → 关闭鉴定页（事件驱动）
 │  ├─ ModLog.cs                       # 统一日志前缀
 │  └─ AssemblyInfo.cs
 ├─ Content/workshop_description.txt   # 工坊说明草稿
@@ -236,35 +273,35 @@ BetterAppraisalExperience/
    - `[ModLoader] Harmony: 1 method(s) patched`（或 ≥1）
    - `[ModLoader] Initialized: 更好的鉴定体验 ...`
    - 无 Exception / MissingMethodException。
-5. 有客户、拥有放大镜：双击可鉴定物品 → 自动进入鉴定模式并打开对应鉴定页面。
+5. 无需客人、拥有放大镜：双击可鉴定物品 → 直接打开鉴定页面（不进入放大镜/瞄准模式）。
 6. 7 类有指南的物品（机械手/三明治/等离子匣/香烟/食品券/注射器/荧光莓）：鉴定页面打开时自动打开对应指南。
 7. 在鉴定页面内切换物品：上一份指南关闭，对应新物品的指南打开。
-8. 关闭鉴定页面 / 退出放大镜模式：自动打开的指南同步关闭。
-9. 荧光莓：打开鉴定页面时自动打开《荧光莓果酿发酵指南》。
-10. 玩家手动打开其他指南：关闭鉴定页面时不应被本 Mod 误关。
-11. 普通物品双击 → 原版检视窗口不变。
-12. 无客户、被捕、枪战 → 不触发，保持原版。
+8. 关闭鉴定页面（关闭按钮/ESC）→ 自动打开的指南同步关闭。
+9. 关闭指南（关闭按钮/ESC）→ 对应鉴定页面同步关闭。
+10. 荧光莓：打开鉴定页面时自动打开《荧光莓果酿发酵指南》。
+11. 玩家手动打开其他指南：关闭它不应被本 Mod 误关鉴定页。
+12. 普通物品双击 → 原版检视窗口不变。
 13. 未拥有放大镜 → 不触发。
 14. 与《鉴定优化》(`AppraisalOptimize`) 同时启用 → 鉴定 UI 与指南正常，无报错。
 15. 禁用本 Mod → 原版拖拽鉴定恢复，指南保持原版行为。
+16. 香烟回归：双击香烟打开鉴定页，不出现打标签界面；打标签机自身功能不受影响。
 
 ## 7. 风险与备选
 
 | 风险 | 应对 |
 |---|---|
 | 未来版本 `DoubleClickAction` 不再被调用 | 改用 patch `ItemMouseDoubleClickHandler.OnEventUpdate` 中 `isDoubleClick && lastClickedItem` 的同一分支；两者都是游戏原生双击路径 |
-| 进入模式后 `Target` 时机过早 | `PendingAppraisalDriver` 仅在 `isMagnifyingMode == true` 后执行，超时 3 秒放弃并写日志 |
-| 场景中找不到 `StoreMagnifyingGlass` | 兜底调用公开的 `StoreUIManager.EnterMagnifyingMode()`；仍不自行判断进入条件 |
-| 玩家有多个放大镜 | `FindUsableMagnifier` 遍历官方查询结果，用 `MayTarget/CanTarget` 选出第一个可用项 |
+| 玩家有多个放大镜/工具 | `FindUsableMagnifier` 先按官方 ID `identifier == "magnifier"` 精确筛选，再用 `MayTarget/CanTarget` 选出可用项；打标签机等共享标签的工具不会入选 |
 | 游戏设置为单击交互时，双击第一下可能先打开检视窗口 | 本 Mod 只接管双击动作；实测确认后在 README 提示，建议使用双击交互设置 |
 | 游戏更新导致类/方法改名 | Harmony 按名称解析，失败时补丁不生效并写日志，不崩溃；更新目标版本号后重新验证 |
 | 与其它鉴定类 Mod 冲突 | 本 Mod 只调用原版 `Target` 链路，不修改 `InspectionUIManager` 实现；进行共存测试 |
 | 指南窗口被鉴定 UI 遮挡或层级不对 | 实测确认；如果不可见，调整打开时机或改用指南物品自身的官方激活回调 |
 | 官方新增指南的激活回调依赖 `GameInventory/SlotMarker` 参数 | 动态打开时传入 `null`；回调异常会记录日志并回退，不影响鉴定主流程 |
-| 新指南 UI 完全独立于 `PaperUIManager/MultiPageUIManager` | 打开可自动；关闭只能记录日志提示，需要按新 UI 补关闭逻辑 |
+| 新指南 UI 完全独立于 `PaperUIManager/MultiPageUIManager` | 打开可自动；反方向无法观察关闭，写日志提示 |
 | 动态关闭使用 Paper 面板快照 + `SetActive(false)` | 仅用于未知新指南；已知 7 类仍走官方关闭方法 |
 | MultiPage 指南书籍索引随版本变化 | 索引 0/4/6/7 来自 `MiscItemDirectory` 指南物品的官方激活回调；版本更新后重新核对 |
-| 玩家在鉴定前手动打开了别的指南 | 只关闭本 Mod 自动打开的那一个；不主动关闭玩家自己打开的指南 |
+| 玩家在鉴定前已打开同一指南 | 仍登记面板；之后关闭它会按"关闭指南"处理 |
+| `OnDisable` 由场景切换/父级禁用触发 | 先清空状态再判断 `InspectionUIManager.panel`；空引用保护 |
 | 指南开关方法改名 | 调用处全部用公开方法；补丁异常会写日志并回退，不影响鉴定主流程 |
 
 ## 8. 反编译与日志方法
@@ -276,10 +313,10 @@ BetterAppraisalExperience/
 - 本 Mod 日志前缀：`[BetterAppraisalExperience]`
 - 关键日志：
   - 启用：`已启用：拥有放大镜时，双击可鉴定物品直接打开鉴定页面`
-  - 进入请求：`已请求进入鉴定模式，等待模式切换后打开鉴定页面`
   - 成功：`已执行原版放大镜目标逻辑（打开鉴定页面）`
-  - 指南：`已自动打开鉴定指南：<类型>`
-  - 超时：`等待进入鉴定模式超时...`
+  - 指南打开：`已通过官方指南激活回调打开指南：<id>` / 已知指南无额外日志
+  - 反向关闭：`指南被关闭，同步关闭鉴定页面`
+  - 异常：`动态打开指南失败` / `动态关闭指南失败`
 
 ## 9. 编译前静态核对（2026-11-07，游戏 0.46D）
 
@@ -290,11 +327,13 @@ BetterAppraisalExperience/
 | `HarmonyLib.Harmony` | `ctor(string)`、`PatchAll(Assembly)`、`UnpatchAll(string)` 均存在 |
 | `HarmonyLib.HarmonyPatch` | `ctor(Type, string)` 存在 |
 | `ItemMouseDoubleClickHandler` | public；`DoubleClickAction(GameItem newItem, Vector2 mousePosition)` private（因此代码用 `__args`，不依赖参数名） |
-| `StoreMagnifyingGlass` | public；`OnClick()`、`CanEnterMode()` public |
 | `EmporiumEntry.Instance` | public static；`GetAllOwnedItemsByTag(string)` public，返回 `List<GameItem>` |
-| `StoreUIManager.Instance` | public；`isMagnifyingMode` public 字段；`EnterMagnifyingMode()` public |
 | `GameItem` | public；`MayTarget(GameItem)`、`CanTarget(GameItem)`、`Target(GameItem)` 均 public |
-| `ToolDirectory.MAGNIFYING_GLASS` | public static |
+| `GameItem.identifier` | public 属性；放大镜物品 ID 为 `"magnifier"` |
+| `ToolDirectory.MAGNIFYING_GLASS` | public static；放大镜和打标签机共享，不能单独区分 |
+| `InspectionUIManager` | public；`OnInspectItem(GameItem)`、`CloseUI()`、`panel` 均 public |
+| `PaperUIManager` | public；`cigaretteGuidePanel`、`foodStampGuidePanel`、`injectorGuidePanel`、`paperUIGroup` 均 public |
+| `MultiPageUIManager` | public；`panel` public |
 | `IMod` | `Init(ModManifest)`、`OnEnable()`、`OnDisable()` |
 | `ModManifest` | `ID / Name / Author / ModVersion / Description / GameVersions / Prerequisites / Assemblies / Capabilities` |
 | `AppraisalItemRegistry.Find(GameItem)` | public static |
@@ -307,6 +346,7 @@ BetterAppraisalExperience/
 
 补充说明：
 
-- `StoreMagnifyingGlass` 在游戏代码中没有创建/引用点，是 Unity 场景对象；本 Mod 用 Unity 官方 `FindObjectOfType<StoreMagnifyingGlass>()` 获取，找不到时兜底调用公开的 `EnterMagnifyingMode`。
+- `StoreMagnifyingGlass` 是商店的放大镜/瞄准模式入口，要求有客人并会切 `shootingCamera`；本 Mod 不使用它，只调用原版工具目标动作 `GameItem.Target`。
+- 指南关闭观察使用挂在指南面板上的 `GuidePanelWatcher.OnDisable`，没有 `Update`/轮询；`OnDisable` 只在面板关闭/父级禁用/销毁时触发。
 - `DoubleClickAction` 的体积很小，理论上存在被 Mono JIT 内联的可能；若实测补丁未触发，按第 7 节备选方案改 patch `OnEventUpdate` 的同一双击分支。
 

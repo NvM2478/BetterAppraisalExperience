@@ -26,7 +26,6 @@ public sealed class BetterAppraisalExperienceMod : IMod
 
         _harmony = new Harmony(HarmonyId);
         _harmony.PatchAll(typeof(BetterAppraisalExperienceMod).Assembly);
-        PendingAppraisalDriver.EnsureCreated();
 
         ModLog.Info("已启用：拥有放大镜时，双击可鉴定物品直接打开鉴定页面");
     }
@@ -34,7 +33,6 @@ public sealed class BetterAppraisalExperienceMod : IMod
     public void OnDisable()
     {
         AppraisalGuideBridge.CloseAutoGuide();
-        PendingAppraisalDriver.DestroyDriver();
         _harmony?.UnpatchAll(HarmonyId);
         _harmony = null;
 

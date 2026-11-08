@@ -1,20 +1,24 @@
 using System.Collections.Generic;
-using UnityEngine;
 
 namespace BetterAppraisalExperience;
 
 /// <summary>
-/// 只调用游戏公开接口的桥接层，不包含任何自行实现的业务规则：
+/// 只调用游戏公开接口的桥接层，不包含自行实现的业务规则：
 ///   · 是否拥有放大镜：EmporiumEntry.GetAllOwnedItemsByTag(ToolDirectory.MAGNIFYING_GLASS)
-///   · 能否进入鉴定模式：StoreMagnifyingGlass.CanEnterMode / OnClick（内部自带判断）
 ///   · 目标是否可鉴定：GameItem.MayTarget / GameItem.CanTarget
 ///   · 执行鉴定：GameItem.Target（原版"拖拽放大镜到物品"的同一方法）
+/// 不进入 StoreUIManager 的放大镜/瞄准模式，因此不需要当前有客人。
 /// </summary>
 internal static class AppraisalBridge
 {
+    // ToolDirectory.InitDirectory 注册的官方放大镜物品 ID。
+    // MAGNIFYING_GLASS 标签被放大镜和打标签机共享，不能只靠标签区分。
+    private const string MagnifierItemId = "magnifier";
+
     /// <summary>
-    /// 先通过官方"玩家拥有物品"查询拿到放大镜，再用游戏自己的 MayTarget/CanTarget
-    /// 选出第一个能用于该目标的放大镜；没有任何可用项时返回 null。
+    /// 先通过官方"玩家拥有物品"查询拿到候选工具，再按官方物品 ID 精确筛选出放大镜，
+    /// 最后用游戏自己的 MayTarget/CanTarget 选出第一个能用于该目标的放大镜。
+    /// 打标签机等其它工具即使共享 MAGNIFYING_GLASS 标签也不会被选中。
     /// </summary>
     internal static GameItem? FindUsableMagnifier(GameItem item)
     {
@@ -34,6 +38,12 @@ internal static class AppraisalBridge
         {
             var candidate = owned[i];
             if (candidate == null)
+            {
+                continue;
+            }
+
+            // 精确只认放大镜 ID；labeler 等共享 MAGNIFYING_GLASS 标签的工具直接跳过。
+            if (candidate.identifier != MagnifierItemId)
             {
                 continue;
             }
@@ -72,36 +82,10 @@ internal static class AppraisalBridge
             return false;
         }
 
-        var storeUi = StoreUIManager.Instance;
-        if (storeUi == null)
-        {
-            return false;
-        }
-
-        if (storeUi.isMagnifyingMode)
-        {
-            AppraisalBridge.ApplyTarget(magnifier, item);
-            return true;
-        }
-
-        // 优先复用原版"点击放大镜"入口：CanEnterMode 与 EnterMagnifyingMode 的判断都在其内部。
-        var glass = Object.FindObjectOfType<StoreMagnifyingGlass>();
-        if (glass != null)
-        {
-            if (!glass.CanEnterMode())
-            {
-                return false;
-            }
-
-            PendingAppraisalDriver.Begin(magnifier, item);
-            glass.OnClick();
-            return true;
-        }
-
-        // 场景内暂时找不到放大镜对象时的兜底：调用游戏公开的 EnterMagnifyingMode，
-        // 其内部同样包含 can-enter 检查；本 Mod 不自行判断客户、被捕或枪战状态。
-        PendingAppraisalDriver.Begin(magnifier, item);
-        storeUi.EnterMagnifyingMode();
+        // 原版"把放大镜拖到物品上"就是 GameItem.Target。
+        // 不需要进入 StoreUIManager 的放大镜模式，也不要求当前有客人；
+        // 不进入该模式也就不会切到 shootingCamera / 瞄准相关的相机与界面。
+        ApplyTarget(magnifier, item);
         return true;
     }
 

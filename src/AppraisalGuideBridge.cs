@@ -74,6 +74,35 @@ internal static class AppraisalGuideBridge
         Close(opened);
     }
 
+    /// <summary>
+    /// 由 GuidePanelWatcher.OnDisable 调用：指南面板被关闭时，反向关闭鉴定页面。
+    /// 多个面板时，只有最后一个也关闭才触发。
+    /// </summary>
+    internal static void OnGuidePanelDeactivated()
+    {
+        var opened = _autoOpened;
+        if (opened == null)
+        {
+            return;
+        }
+
+        if (opened.HasOpenPanel())
+        {
+            return;
+        }
+
+        _autoOpened = null;
+
+        var ui = InspectionUIManager.Instance;
+        if (ui == null || ui.panel == null || !ui.panel.activeSelf)
+        {
+            return;
+        }
+
+        ModLog.Info("指南被关闭，同步关闭鉴定页面");
+        ui.CloseUI();
+    }
+
     private static GuideTarget? Resolve(GameItem item)
     {
         if (item == null)
@@ -138,7 +167,66 @@ internal static class AppraisalGuideBridge
 
     private static OpenedGuide? OpenKnown(AppraisalGuideKind kind)
     {
-        return Open(kind) ? new OpenedGuide(kind) : null;
+        if (!Open(kind))
+        {
+            return null;
+        }
+
+        var panels = new List<GameObject>();
+        switch (kind)
+        {
+            case AppraisalGuideKind.Cigarette:
+            {
+                var paper = PaperUIManager.Instance;
+                if (paper != null)
+                {
+                    AddPanel(panels, paper.cigaretteGuidePanel);
+                }
+
+                break;
+            }
+            case AppraisalGuideKind.Stamp:
+            {
+                var paper = PaperUIManager.Instance;
+                if (paper != null)
+                {
+                    AddPanel(panels, paper.foodStampGuidePanel);
+                }
+
+                break;
+            }
+            case AppraisalGuideKind.Injector:
+            {
+                var paper = PaperUIManager.Instance;
+                if (paper != null)
+                {
+                    AddPanel(panels, paper.injectorGuidePanel);
+                }
+
+                break;
+            }
+            case AppraisalGuideKind.Hand:
+            case AppraisalGuideKind.Fuel:
+            case AppraisalGuideKind.Ribwich:
+            case AppraisalGuideKind.Berry:
+            {
+                var multiPage = MultiPageUIManager.Instance;
+                if (multiPage != null)
+                {
+                    AddPanel(panels, multiPage.panel);
+                }
+
+                break;
+            }
+        }
+
+        AttachWatchers(panels);
+        if (panels.Count == 0)
+        {
+            ModLog.Warn($"没有找到可观察的指南面板，关闭指南不会同步关闭鉴定页面：{kind}");
+        }
+
+        return new OpenedGuide(kind) { TrackedPanels = panels };
     }
 
     /// <summary>
@@ -178,18 +266,56 @@ internal static class AppraisalGuideBridge
             var newPanels = DiffNewPanels(paper, paperBefore);
             var multiPageOpened = !multiPageWasOpen && IsMultiPageOpen(multiPage);
 
+            var trackedPanels = new List<GameObject>();
+            if (newPanels != null)
+            {
+                trackedPanels.AddRange(newPanels);
+            }
+
+            if (multiPageOpened && multiPage != null)
+            {
+                AddPanel(trackedPanels, multiPage.panel);
+            }
+
+            AttachWatchers(trackedPanels);
+            if (trackedPanels.Count == 0)
+            {
+                ModLog.Warn($"新指南没有可观察面板，关闭指南不会同步关闭鉴定页面：{guideItemId}");
+            }
+
             ModLog.Info($"已通过官方指南激活回调打开指南：{guideItemId}");
             return new OpenedGuide(AppraisalGuideKind.None)
             {
                 GuideItemId = guideItemId,
                 OpenedPanels = newPanels,
                 OpenedMultiPage = multiPageOpened,
+                TrackedPanels = trackedPanels,
             };
         }
         catch (Exception ex)
         {
             ModLog.Error($"动态打开指南失败（{guideItemId}）：{ex}");
             return null;
+        }
+    }
+
+    private static void AddPanel(List<GameObject> panels, GameObject? panel)
+    {
+        if (panel != null)
+        {
+            panels.Add(panel);
+        }
+    }
+
+    private static void AttachWatchers(List<GameObject> panels)
+    {
+        for (var i = 0; i < panels.Count; i++)
+        {
+            var panel = panels[i];
+            if (panel != null && panel.GetComponent<GuidePanelWatcher>() == null)
+            {
+                panel.AddComponent<GuidePanelWatcher>();
+            }
         }
     }
 
@@ -438,6 +564,27 @@ internal static class AppraisalGuideBridge
         internal List<GameObject>? OpenedPanels { get; init; }
 
         internal bool OpenedMultiPage { get; init; }
+
+        internal List<GameObject>? TrackedPanels { get; init; }
+
+        internal bool HasOpenPanel()
+        {
+            if (TrackedPanels == null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < TrackedPanels.Count; i++)
+            {
+                var panel = TrackedPanels[i];
+                if (panel != null && panel.activeSelf)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     private sealed class GuideTarget
