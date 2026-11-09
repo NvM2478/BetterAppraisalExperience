@@ -77,6 +77,8 @@ dotnet build .\BetterAppraisalExperience.csproj -c Release
 - `scripts/upload-workshop.ps1`：生成 Steam 官方 UGC 上传配置（`steamcmd + workshop_build_item`），默认检查模式
 - 首次上传前需准备 `Content/preview.png`（建议 512×512 以上）
 
+完整流程见 [docs/workshop-release.md](docs/workshop-release.md)。
+
 ## 许可
 
 MIT，见本目录 [LICENSE](LICENSE)。
