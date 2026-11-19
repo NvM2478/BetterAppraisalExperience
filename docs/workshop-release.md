@@ -6,7 +6,7 @@
 
 - SteamCMD 可用，且 Steam 账号能完成登录/Steam Guard。
 - `Content/preview.png`：建议 512×512 或更大。
-- `Content/workshop_description.txt`：Steam 使用 BBCode；链接写成 `[url=https://...]文字[/url]`。
+- `Content/workshop_description.txt`：Steam 使用 BBCode。
 - 版本三处一致：
   - `manifest.xml` 的 `ModVersion`
   - csproj 的 `<Version>`
