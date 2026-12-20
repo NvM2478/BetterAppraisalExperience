@@ -1,17 +1,20 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    通过 Steam 官方 UGC 流程（steamcmd + workshop_build_item）发布创意工坊物品。
+    通过 Steam 官方 UGC 流程（steamcmd + workshop_build_item）发布创意工坊物品（通用版）。
 .DESCRIPTION
+    从本 Mod 目录的 manifest.xml 自动读取 ID、标题、版本。
     默认只生成 workshop_build.vdf 并打印命令，不执行上传（检查模式）。
-    首次上传时不要传 -PublishedFileId，steamcmd 会创建新物品并输出物品 ID；
-    把该 ID 回填到本 Mod 的发布记录，后续更新使用同一 ID。
-    可见性：0 公开、1 好友、2 私有、3 不公开/unlisted。
-
-    前置条件：
-      · 已安装 SteamCMD（https://developer.valvesoftware.com/wiki/SteamCMD）
-      · 内容目录已由 package-workshop.ps1 生成
-      · 上传需要 Steam 账号登录，可能触发 Steam Guard；请在交互式终端运行
+    首次上传不要传 -PublishedFileId：steamcmd 会创建新物品并输出物品 ID。
+    更新已有条目时传 -PublishedFileId <条目ID>，steamcmd 会一直更新同一条目。
+    可见性：0 公开、1 好友、2 隐藏/私有、3 不公开(unlisted)。
+    首次发布（无 -PublishedFileId）未传 -Visibility 时默认 2（隐藏）；
+    更新已有条目未传 -Visibility 时不写该键，保留线上当前可见性。
+    描述只读 Content\workshop_description.txt（中文、经用户确认）；
+    不回退 manifest <Description>（中英混排且未经确认）。
+    更新已有条目时可加 -KeepTitleAndDescription：VDF 不写 title / description，保留线上现有内容。
+    兼容 manifest 根元素 <Manifest>（新规范）与 <ModManifest>（历史写法）。
+    本脚本必须放在目标 Mod 的 scripts\ 目录下运行。
 #>
 param(
     [string]$ContentDir = "",
@@ -19,28 +22,89 @@ param(
     [string]$Login = "",
     [string]$PublishedFileId = "",
     [string]$ChangeNote = "",
-    [ValidateRange(0, 3)]
-    [int]$Visibility = 0,
+    [string]$Title = "",
+    [string]$DescriptionFile = "",
+    [string]$AppId = "4348910",
+    [ValidateRange(-1, 3)]
+    [int]$Visibility = -1,
+    [switch]$NoPreview,
+    [switch]$KeepTitleAndDescription,
     [switch]$Publish
 )
 
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-if ([string]::IsNullOrWhiteSpace($ContentDir)) {
-    $ContentDir = Join-Path $projectRoot ".workshop\BetterAppraisalExperience"
-}
 
+# 读 manifest（显式 UTF-8；根元素兼容两种写法）。
+$manifestPath = Join-Path $projectRoot "manifest.xml"
+if (-not (Test-Path -LiteralPath $manifestPath)) { throw "缺少 manifest.xml：$manifestPath" }
+[xml]$manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+$root = if ($null -ne $manifest.Manifest) { $manifest.Manifest }
+        elseif ($null -ne $manifest.ModManifest) { $manifest.ModManifest }
+        else { throw "manifest 根元素既不是 Manifest 也不是 ModManifest：$manifestPath" }
+$modId = [string]$root.ID
+if ([string]::IsNullOrWhiteSpace($modId)) { throw "manifest 缺少 <ID>：$manifestPath" }
+$modVersion = [string]$root.ModVersion
+$manifestTitle = [string]$root.Name
+
+# 内容目录与必需文件。
+if ([string]::IsNullOrWhiteSpace($ContentDir)) {
+    $ContentDir = Join-Path $projectRoot ".workshop\$modId"
+}
 $contentFull = [System.IO.Path]::GetFullPath($ContentDir)
 $preview = Join-Path $contentFull "preview.png"
-$manifest = Join-Path $contentFull "manifest.xml"
-$dll = Join-Path $contentFull "BetterAppraisalExperience.dll"
-$description = Join-Path $projectRoot "Content\workshop_description.txt"
+$manifestInContent = Join-Path $contentFull "manifest.xml"
 
-foreach ($required in @($preview, $manifest, $dll, $description)) {
-    if (-not (Test-Path -LiteralPath $required)) {
-        throw "缺少上传所需文件：$required"
+if (-not (Test-Path -LiteralPath $manifestInContent)) {
+    throw "缺少上传所需文件：$manifestInContent（先运行 scripts\package-workshop.ps1）"
+}
+$hasPreview = Test-Path -LiteralPath $preview
+if (-not $hasPreview -and -not $NoPreview) {
+    throw "内容目录缺少 preview.png：先提供封面重新打包，或用 -NoPreview 显式选择无图上传（条目不显示横幅）。"
+}
+if (-not $hasPreview) {
+    Write-Host "无图模式：VDF 不含 previewfile（条目不显示横幅）。"
+}
+
+# 防御：内容目录里的每个 DLL 必须都在 manifest 的 <Assemblies> 里，不夹带未声明 DLL。
+$declared = @($root.Assemblies.Assembly | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+foreach ($file in (Get-ChildItem -LiteralPath $contentFull -Filter *.dll)) {
+    if ($declared -notcontains $file.Name) {
+        throw "内容目录存在未在 <Assemblies> 声明的 DLL：$($file.Name)"
     }
+}
+
+# -KeepTitleAndDescription：更新已有条目时不写 title / description。
+# Steamworks 文档：更新条目只需 appid 与 publishedfileid，其余键只有写进 VDF 才会被更新，不写即保留线上现有内容。
+if ($KeepTitleAndDescription) {
+    if ([string]::IsNullOrWhiteSpace($PublishedFileId)) {
+        throw "-KeepTitleAndDescription 只能用于更新已有条目（需同时传 -PublishedFileId）；首次发布必须提供标题和描述。"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Title) -or -not [string]::IsNullOrWhiteSpace($DescriptionFile)) {
+        throw "-KeepTitleAndDescription 不能与 -Title / -DescriptionFile 同时使用。"
+    }
+    Write-Host "标题与描述：不写入 VDF，保留线上现有内容。"
+}
+else {
+    # 标题：默认取 manifest <Name>（惯例中英双语全文）。
+    if ([string]::IsNullOrWhiteSpace($Title)) {
+        if ([string]::IsNullOrWhiteSpace($manifestTitle)) { throw "manifest 缺少 <Name>，请用 -Title 指定标题。" }
+        $Title = $manifestTitle
+    }
+
+    # 描述：只读 Content\workshop_description.txt（中文、经用户确认的版本）。
+    # 不回退 manifest <Description>：那是中英混排且未经用户确认，写进 VDF 会违反"VDF 描述只写中文"策略。
+    if ([string]::IsNullOrWhiteSpace($DescriptionFile)) {
+        $DescriptionFile = Join-Path $projectRoot "Content\workshop_description.txt"
+    }
+    if (-not (Test-Path -LiteralPath $DescriptionFile)) {
+        throw "缺少工坊描述：$DescriptionFile（先在流程第 0 步生成描述并经用户确认）"
+    }
+    # PowerShell 5.1 对无 BOM UTF-8 的默认读取是 ANSI，这里显式按 UTF-8 读取。
+    $descriptionRaw = [System.IO.File]::ReadAllText($DescriptionFile, [System.Text.Encoding]::UTF8)
+    # Valve 的 workshop_build_item 使用 "description" 内联文本；多行描述折叠为单行，避免 VDF 解析问题。
+    $descriptionText = ($descriptionRaw -replace '\s+', ' ').Trim()
 }
 
 $workshopDir = Join-Path $projectRoot ".workshop"
@@ -51,29 +115,39 @@ $vdfPath = Join-Path $workshopDir "workshop_build.vdf"
 $contentVdf = $contentFull.Replace('\', '/')
 $previewVdf = $preview.Replace('\', '/')
 
-# 版本号直接取 manifest.xml，避免与程序集/说明不一致。
-# PowerShell 5.1 对无 BOM UTF-8 的默认读取是 ANSI，这里显式按 UTF-8 读取。
-[xml]$manifestXml = [System.IO.File]::ReadAllText($manifest, [System.Text.Encoding]::UTF8)
-$modVersion = [string]$manifestXml.ModManifest.ModVersion
+# changenote 默认取 manifest 版本号，避免与程序集/说明不一致。
 $note = if ([string]::IsNullOrWhiteSpace($ChangeNote)) { $modVersion } else { $ChangeNote -replace '[\r\n]+', ' ' }
 
-# Valve 的 workshop_build_item 使用 "description" 内联文本；
-# 多行描述折叠为单行，避免 VDF 解析问题；显式 UTF-8 读取防止中文乱码。
-$descriptionRaw = [System.IO.File]::ReadAllText($description, [System.Text.Encoding]::UTF8)
-$descriptionText = ($descriptionRaw -replace '\s+', ' ').Trim()
+# 可见性：显式传值按传的；未传时——首次发布（无 publishedfileid）默认 2（隐藏），
+# 更新已有条目则不写该键（保留线上当前可见性，避免覆盖用户在网页端的设置）。
+$writeVisibility = $Visibility -ge 0
+if (-not $writeVisibility -and [string]::IsNullOrWhiteSpace($PublishedFileId)) {
+    $Visibility = 2
+    $writeVisibility = $true
+    Write-Host "首次发布未指定可见性：默认 2（隐藏）。"
+}
+if (-not $writeVisibility) {
+    Write-Host "未指定可见性：更新条目保留线上当前设置。"
+}
 
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add('"workshopitem"')
 $lines.Add('{')
-$lines.Add('    "appid" "4348910"')
+$lines.Add("    `"appid`" `"$AppId`"")
 if (-not [string]::IsNullOrWhiteSpace($PublishedFileId)) {
     $lines.Add("    `"publishedfileid`" `"$PublishedFileId`"")
 }
 $lines.Add("    `"contentfolder`" `"$contentVdf`"")
-$lines.Add("    `"previewfile`" `"$previewVdf`"")
-$lines.Add('    "title" "更好的鉴定体验 / Better Appraisal Experience"')
-$lines.Add("    `"description`" `"$descriptionText`"")
-$lines.Add("    `"visibility`" `"$Visibility`"")
+if ($hasPreview) {
+    $lines.Add("    `"previewfile`" `"$previewVdf`"")
+}
+if (-not $KeepTitleAndDescription) {
+    $lines.Add("    `"title`" `"$Title`"")
+    $lines.Add("    `"description`" `"$descriptionText`"")
+}
+if ($writeVisibility) {
+    $lines.Add("    `"visibility`" `"$Visibility`"")
+}
 $lines.Add("    `"changenote`" `"$note`"")
 $lines.Add('}')
 # 无 BOM UTF-8，避免 Steam 解析 VDF 时把 BOM 当内容。
@@ -89,7 +163,7 @@ if ([string]::IsNullOrWhiteSpace($Login)) {
 $command = "`"$SteamCmd`" +login $Login +workshop_build_item `"$vdfPath`" +quit"
 
 if (-not $Publish) {
-    Write-Host "检查模式：未执行上传。核对版本/ID/封面/说明后，在交互式终端运行："
+    Write-Host "检查模式：未执行上传。把 VDF 内容拿给用户核对，确认后在交互式终端运行："
     Write-Host "  $command"
     Write-Host "首次上传请省略 -PublishedFileId；steamcmd 输出新物品 ID 后记录到发布说明。"
     return

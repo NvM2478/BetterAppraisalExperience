@@ -1,0 +1,10 @@
+# Better Appraisal Experience 1.1.0 - English
+# 指南自动打开开关的标签回退文本：仅当游戏自己的 Item 字符串表取不到对应物品名时显示。
+# 正常情况下标签直接取游戏文本（跟随游戏语言），这些文本照抄游戏英文原文，仅作兜底。
+item_hand,Cybernetic Hand
+item_ribwich,Packaged Rib Sandwich
+item_fuel,Plasma Cartridge
+item_cigarette,Pack of Hemingway Cigarettes
+item_stamp,Food Stamp
+item_injector,Immunivax Injector
+item_berry,BloomBerry

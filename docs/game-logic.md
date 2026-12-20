@@ -12,6 +12,10 @@
   - 清单：`manifest.xml`（`ModManifest` 字段：`ID / Name / Author / ModVersion / Description / GameVersions / Prerequisites / Assemblies / Capabilities`）
   - 补丁库：游戏自带 `0Harmony.dll` 2.4.2
   - 日志：`%USERPROFILE%\AppData\LocalLow\Questing Goose Studio\Probably Stolen\Player.log`
+- 模组配置（0.46D 实测）：游戏自带的配置系统，值由游戏保存在 `<persistentDataPath>/ModConfigs/<ModID>.json`，对所有存档共用；
+  本 Mod 不读写该文件，只通过 `ModHelper.GetConfig` 定义条目、读 `ConfigEntry.Value`。
+- 本地化（0.46D 实测）：`Localization/<语言代码>.csv`（`en`、`zh` 等 11 种，无表头，`#` 开头为注释）由游戏加载，`ModHelper.GetLocalized` 读取；
+  资源在 `Init`/`OnEnable` **之后**才就绪，这两处不能直接取文本。
 - Mod 加载位置：
   - 手动安装：`<游戏目录>\Mods\<ModFolder>\manifest.xml + *.dll`
   - 创意工坊：`steamapps\workshop\content\4348910\<publishedFileId>`
@@ -139,6 +143,7 @@ internal static class DoubleClickAppraisalPatch
                           └─ InspectionUIManager.OnInspectItem(item)
                               └─ Postfix: AppraisalGuideBridge.SyncForItem(item)
                                   ├─ 官方 AppraisalItemType.guideItemId / 官方 tag 解析指南
+                                  ├─ 查该物品的指南开关（GuideSwitches.IsEnabled），关着则不打开
                                   ├─ 调用 PaperUIManager / MultiPageUIManager 的官方开/关方法
                                   └─ 给指南面板挂 GuidePanelWatcher（仅事件，无 Update）
 ```
@@ -243,6 +248,65 @@ internal static class DoubleClickAppraisalPatch
 
 没有 `Update`，事件只在面板真正关闭时触发，性能开销可忽略。
 
+### 4.7 分项开关：每种物品的指南自动打开（1.1.0）
+
+**入口：游戏原生的模组配置面板。** 官方指南把"模组自身的设置"指定放在这里（`ModHelper.GetConfig` + `Define`）：
+游戏负责在"模组"菜单本 Mod 的齿轮按钮后生成面板、保存到 `ModConfigs/<ModID>.json`、下次启动恢复，并绘制"恢复默认 / 应用"。
+本 Mod 不写 UI、不读写文件。该面板目前只能从主菜单进入（游戏原生限制）。
+
+行为：
+
+- 7 类已知指南（`AppraisalGuideKind` 的 Hand / Ribwich / Fuel / Cigarette / Stamp / Injector / Berry）各一个 `bool` 条目，默认 `true`；
+- `SyncForItem` 在解析出指南种类后、打开之前调用 `GuideSwitches.IsEnabled(kind)`，关着就不打开（上一个指南仍先关闭）；
+- `AppraisalGuideKind.None`（官方后续新增、走动态指南路径的物品）没有开关，保持自动打开；
+- 条目未定义或配置系统异常时 `IsEnabled` 返回 `true`，与 1.0.0 行为一致；
+- 从 1.0.0 升级：配置文件里没有这些键 → 取默认值 → 行为不变。
+
+0.46D 签名核对（游戏自带 Mono.Cecil，2026-12-20）：
+
+| 成员 | 0.46D 实际签名 | 备注 |
+|---|---|---|
+| `ModHelper.GetConfig` | `public static ModConfig GetConfig(String modId)` | |
+| `ModConfig.Define`（bool） | `public ConfigEntry<bool> Define(String key, Boolean defaultValue, String section, Func<String> label, Func<String> tooltip = null, Boolean requiresRestart = false)` | `section` 是**固定字符串**，不是函数 |
+| `ConfigEntry<T>` | `T Value { get; }`、`T Default { get; }`、`void Set(T)`、`void Reset()`、`event Action<T> OnChanged` | `Value` 始终是当前已保存的值 |
+| `ModConfig` | `Save()`、`ResetToDefaults()`、`Entries`、`Sections`、`HasEntries` | 均由游戏调用 |
+| `ModHelper.GetLocalized` | `public static String GetLocalized(String modId, String key, params Object[] args)` | 当前语言 → `en` → 键本身（一次性警告） |
+| `ModHook.OnModConfigApplied` | `event Action<String>`（modId） | 未使用：开关在每次打开指南时读 `Value` |
+| `LocHelper.GetLocalizedOrDefault` | `public static String GetLocalizedOrDefault(String table, String key, String englishFallback, Object[] arguments)` | 先 `HasEntry(table, key)`：有则取游戏文本，无则返回 `englishFallback`（并 `Debug.Log` 一次） |
+| `LocHelper.GetLocalizedItem` | `public static String GetLocalizedItem(String key, Object[] arguments)`，即 `Get("Item", key, arguments)` | 物品工厂方法用它给 `GameItem.name` 赋值 |
+
+**开关名称取游戏原文本。** 条目的 `label` 是函数，游戏在构建面板时才求值（此时本地化资源已就绪，
+所以在 lambda 里调用 `GetLocalized` 是安全的；`Init`/`OnEnable` 中直接调用则不安全）。
+求值链：`LocHelper.GetLocalizedOrDefault("Item", <物品名键>, <本 Mod 回退文本>)`
+→ 游戏有该条目就返回游戏自己的物品名（跟随游戏语言，11 种语言全覆盖），否则返回本 Mod `Localization/<语言>.csv` 的回退文本。
+
+物品名键取自各物品的官方工厂方法 IL（`MiscItemDirectory.Hand` / `Ribwich` / `PlasmaFuel` / `FoodStamp`、
+`AmenitiesItemDirectory.PacketCigaretteRed`、`MedsItemDirectory.ImmunivaxInjector`、`WineDirectory.WineBerry`）；
+中英文原文用 UnityPy 从游戏语言包 `localization-string-tables-*.bundle` 的 `Item_en` / `Item_zh` 表读出（条目布局：`m_Id:int64` + 字符串）：
+
+| 开关（`AppraisalGuideKind`） | 物品 ID | `Item` 表名称键 | 游戏英文 | 游戏简中 | 本 Mod 回退键 |
+|---|---|---|---|---|---|
+| Hand 机械手 | `hand` | `item_hand` | Cybernetic Hand | 仿生机械手 | `item_hand` |
+| Ribwich 三明治 | `ribwich` | `item_ribwich_name` | Packaged Rib Sandwich | 袋装肋排三明治 | `item_ribwich` |
+| Fuel 等离子匣 | `plasma_fuel_cell` | `item_plasma_fuel_name` | Plasma Cartridge | 等离子燃料匣 | `item_fuel` |
+| Cigarette 香烟 | `cig_red` | `item_packet_red_cigarette_name` | Pack of Hemingway Cigarettes | 一包海明威香烟 | `item_cigarette` |
+| Stamp 食品券 | `food_stamp` | `item_food_stamp_name` | Food Stamp | 食品券 | `item_stamp` |
+| Injector 注射器 | `injector_purple_large` | `item_large_purple_injector_name` | Immunivax Injector | 免疫宁注射器 | `item_injector` |
+| Berry 荧光莓 | `wine_berry` | `item_wine_berry_name` | BloomBerry | 荧光莓 | `item_berry` |
+
+没有采用的取法（及原因）：
+
+| 候选 | 不采用的原因 |
+|---|---|
+| `GeneralHelper.GetDisplayNameFromID(itemID)` | 依赖 `PlayerStore.Instance`（主菜单阶段存档未载入，可能为空），且会调用 `DirectoryMaster.Item` **实际生成一个物品**并写入 `itemDisplayNameCache` |
+| `AppraisalItemType.GetDisplayName()` / `displayName` | 只覆盖登记过的 hand / ribwich / fuel；没有 `displayName` 时同样落到 `GetDisplayNameFromID` |
+| `ItemSpawner.Spawn(id).name` | 只为取名字而生成物品，有副作用 |
+| `LocHelper.GetLocalizedItem` / `LocHelper.GetLocalized`（无回退版本） | 底层 `LocHelper.Get` 在缺条目时返回 Unity Localization 的提示文本或键名，无法可靠判断"是否取到" |
+
+分区标题：`Define` 的 `section` 在 0.46D 是 `string`，无法本地化，使用固定双语 `"自动打开指南 / Auto-open Guides"`
+（与本 Mod 名称写法一致）。本地化只提供 `en.csv`、`zh.csv`（各 7 条回退文本，照抄游戏原文）；
+其他 9 种语言的游戏文本由 `LocHelper` 直接提供，回退文本缺失时按游戏规则回退英文。
+
 ## 5. 工程结构
 
 ```
@@ -254,10 +318,12 @@ BetterAppraisalExperience/
 │  ├─ DoubleClickAppraisalPatch.cs    # Harmony Prefix：官方双击动作
 │  ├─ AppraisalBridge.cs              # 只调用官方接口的桥接
 │  ├─ AppraisalGuideBridge.cs         # 鉴定页 ↔ 官方指南开关
+│  ├─ GuideSwitches.cs                # 指南自动打开的分项开关（游戏原生模组配置）
 │  ├─ InspectionGuidePatches.cs       # OnInspectItem / CloseUI / ExitMagnifyingMode 挂接
 │  ├─ GuidePanelWatcher.cs            # 面板 OnDisable → 关闭鉴定页（事件驱动）
 │  ├─ ModLog.cs                       # 统一日志前缀
 │  └─ AssemblyInfo.cs
+├─ Localization/                      # en.csv / zh.csv：开关名称的回退文本（游戏直接加载）
 ├─ Content/workshop_description.txt   # 工坊说明草稿
 ├─ scripts/                           # 部署 / 打包 / 上传
 └─ docs/game-logic.md                 # 本文
@@ -285,6 +351,12 @@ BetterAppraisalExperience/
 14. 与《鉴定优化》(`AppraisalOptimize`) 同时启用 → 鉴定 UI 与指南正常，无报错。
 15. 禁用本 Mod → 原版拖拽鉴定恢复，指南保持原版行为。
 16. 香烟回归：双击香烟打开鉴定页，不出现打标签界面；打标签机自身功能不受影响。
+17. （1.1.0）`Mods\BetterAppraisalExperience\` 下存在 `Localization\en.csv`、`zh.csv`。
+18. （1.1.0）主菜单 → Mods → 本 Mod 齿轮：出现「自动打开指南 / Auto-open Guides」分区，7 个开关全部默认开启，名称为当前语言的游戏物品名。
+19. （1.1.0）关掉某一类（如香烟）→ 应用 → 进存档鉴定该物品：鉴定页正常打开但不自动打开指南，其他 6 类仍正常；日志出现 `已按设置跳过自动打开指南：Cigarette`。
+20. （1.1.0）点「恢复默认」→ 应用：7 个重新全开。
+21. （1.1.0）切换游戏语言后重新打开面板：开关名称跟随变化。
+22. （1.1.0）`Player.log` 出现 `已注册指南自动打开开关 7 项，默认全部开启`，且没有 `Localization key ... not found` 警告。
 
 ## 7. 风险与备选
 
@@ -303,6 +375,10 @@ BetterAppraisalExperience/
 | 玩家在鉴定前已打开同一指南 | 仍登记面板；之后关闭它会按"关闭指南"处理 |
 | `OnDisable` 由场景切换/父级禁用触发 | 先清空状态再判断 `InspectionUIManager.panel`；空引用保护 |
 | 指南开关方法改名 | 调用处全部用公开方法；补丁异常会写日志并回退，不影响鉴定主流程 |
+| 游戏更新后改名或删除 `Item` 表的物品名条目 | `GetLocalizedOrDefault` 回退到本 Mod `Localization` 的中英文回退文本（照抄当时的游戏原文）；版本更新后重新核对 4.7 的名称键 |
+| `LocHelper` / `ModHelper.GetConfig` 签名变化 | 强类型调用，编译期即暴露；`Define` 抛异常时清空条目并全部按开启处理，行为退回 1.0.0 |
+| 主菜单打开面板时 `Item` 字符串表尚未加载 | `HasEntry` 取不到表即走回退文本；异常被 `Label` 捕获，不会冒泡到游戏的配置面板 |
+| 配置面板没有游戏内入口 | 游戏原生限制（官方指南"模组配置"一节）；README「设置」已说明 |
 
 ## 8. 反编译与日志方法
 
@@ -313,6 +389,7 @@ BetterAppraisalExperience/
 - 本 Mod 日志前缀：`[BetterAppraisalExperience]`
 - 关键日志：
   - 启用：`已启用：拥有放大镜时，双击可鉴定物品直接打开鉴定页面`
+  - 配置（1.1.0）：`已注册指南自动打开开关 7 项，默认全部开启`；跳过时 `已按设置跳过自动打开指南：<Kind>`
   - 成功：`已执行原版放大镜目标逻辑（打开鉴定页面）`
   - 指南打开：`已通过官方指南激活回调打开指南：<id>` / 已知指南无额外日志
   - 反向关闭：`指南被关闭，同步关闭鉴定页面`
@@ -349,4 +426,12 @@ BetterAppraisalExperience/
 - `StoreMagnifyingGlass` 是商店的放大镜/瞄准模式入口，要求有客人并会切 `shootingCamera`；本 Mod 不使用它，只调用原版工具目标动作 `GameItem.Target`。
 - 指南关闭观察使用挂在指南面板上的 `GuidePanelWatcher.OnDisable`，没有 `Update`/轮询；`OnDisable` 只在面板关闭/父级禁用/销毁时触发。
 - `DoubleClickAction` 的体积很小，理论上存在被 Mono JIT 内联的可能；若实测补丁未触发，按第 7 节备选方案改 patch `OnEventUpdate` 的同一双击分支。
+
+### 9.1 追加核对（2026-12-20，1.1.0，游戏 0.46D）
+
+用游戏自带 `Unity.Burst.Cecil.dll` 核对了模组配置、本地化与游戏物品文本接口，全部与 1.1.0 的代码匹配，构建 0 警告 0 错误。
+签名、物品名键、中英文原文以及没有采用的候选取法见 4.7。
+
+说明：PowerShell 逐条解释 IL 做全程序集扫描非常慢（5 分钟未完成）；改为在 PowerShell 里 `Add-Type` 内嵌一段 C#
+（引用 `Unity.Burst.Cecil.dll`，需 `using Mono.Collections.Generic;`）后几秒完成，后续核对沿用这个办法。
 

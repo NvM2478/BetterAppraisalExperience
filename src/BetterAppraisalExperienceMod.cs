@@ -4,7 +4,7 @@ namespace BetterAppraisalExperience;
 
 /// <summary>
 /// 游戏原生 ModLoader 入口（IMod）。
-/// 只做三件事：挂载 Harmony 补丁、创建等待驱动器、禁用时撤销；不修改游戏原有规则。
+/// 只做四件事：定义配置开关、挂载 Harmony 补丁、创建等待驱动器、禁用时撤销；不修改游戏原有规则。
 /// </summary>
 public sealed class BetterAppraisalExperienceMod : IMod
 {
@@ -15,6 +15,7 @@ public sealed class BetterAppraisalExperienceMod : IMod
     public void Init(ModManifest manifest)
     {
         ModLog.Info($"初始化：清单 {manifest.ID} v{manifest.ModVersion}，目标游戏 0.46D");
+        GuideSwitches.Define(manifest.ID);
     }
 
     public void OnEnable()

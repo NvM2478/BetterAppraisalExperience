@@ -1,9 +1,11 @@
 [h1]更好的鉴定体验[/h1]
 - 拥有放大镜时，双击即可进入鉴定
 - 进入/退出鉴定时，自动打开/关闭对应指南（如果有的话）
+- 每种物品是否自动打开指南可单独开关：主菜单 → Mods → 本 Mod 的齿轮按钮，默认全开
 
 [hr][/hr]
 
 [h1]Better Appraisal Experience[/h1]
 - While you own the magnifying glass, double-click an item to start its appraisal.
 - The corresponding guide opens and closes automatically when the appraisal screen opens or closes, if one is available.
+- Toggle the auto-open guide per item in the mod config (Main Menu > Mods > gear button on this mod); all on by default.

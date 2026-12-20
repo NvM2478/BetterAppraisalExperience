@@ -22,7 +22,7 @@
 .\scripts\package-workshop.ps1
 ```
 
-输出目录只应包含：`<ModName>.dll`、`manifest.xml`、`preview.png`。
+输出目录只应包含：`<ModName>.dll`、`manifest.xml`、`preview.png`、`Localization\`（本地化 CSV，存在才复制）。
 
 2. 生成并检查上传配置，不上传：
 

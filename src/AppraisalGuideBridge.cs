@@ -52,6 +52,14 @@ internal static class AppraisalGuideBridge
             return;
         }
 
+        // 玩家在模组配置里关掉了这类物品的指南自动打开：不开（上一个指南已在上面关闭）。
+        // 官方后续新增的物品（Kind.None）没有单独开关，始终放行。
+        if (!GuideSwitches.IsEnabled(next.Kind))
+        {
+            ModLog.Info($"已按设置跳过自动打开指南：{next.Kind}");
+            return;
+        }
+
         var opened = next.Kind != AppraisalGuideKind.None
             ? OpenKnown(next.Kind)
             : OpenDynamic(next.GuideItemId ?? string.Empty);

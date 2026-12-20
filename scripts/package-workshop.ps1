@@ -1,43 +1,71 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    构建 Release 并生成 Steam 创意工坊上传内容目录。
+    构建 Release 并生成 Steam 创意工坊上传内容目录（通用版，适配本工作区任意 Mod）。
 .DESCRIPTION
-    上传内容目录只包含：
-      BetterAppraisalExperience.dll
+    从本 Mod 目录的 manifest.xml 自动读取 ID 与 Assemblies 列表。
+    上传内容目录包含：
+      <Assemblies> 列出的全部 DLL
       manifest.xml
-      preview.png
-    发布前请确认 manifest.xml 的 ModVersion 与程序集版本一致。
+      preview.png（优先 Content\preview.png，其次 Mod 根目录）
+      精确命名的资源目录（Textures/、Sounds/、Localization/、LootTables/、Books/，存在才复制）
+    兼容 manifest 根元素 <Manifest>（新规范）与 <ModManifest>（历史写法）。
+    本脚本必须放在目标 Mod 的 scripts\ 目录下运行。
 #>
 param(
     [string]$Configuration = "Release",
     [string]$OutputDir = "",
-    [string]$Dotnet = "dotnet"
+    [string]$Dotnet = "dotnet",
+    [switch]$NoPreview
 )
 
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$projectFile = Join-Path $projectRoot "BetterAppraisalExperience.csproj"
-$builtDll = Join-Path $projectRoot "bin\$Configuration\BetterAppraisalExperience.dll"
-$preview = Join-Path $projectRoot "Content\preview.png"
-
-if ([string]::IsNullOrWhiteSpace($OutputDir)) {
-    $OutputDir = Join-Path $projectRoot ".workshop\BetterAppraisalExperience"
+$manifestPath = Join-Path $projectRoot "manifest.xml"
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    throw "缺少 manifest.xml：$manifestPath（脚本必须放在 Mod 目录的 scripts\ 下）"
 }
 
-& $Dotnet build $projectFile -c $Configuration
+# PowerShell 5.1 对无 BOM UTF-8 的默认读取是 ANSI，这里显式按 UTF-8 读取。
+[xml]$manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+
+# 根元素兼容 <Manifest>（新规范）与 <ModManifest>（历史写法）。
+$root = if ($null -ne $manifest.Manifest) { $manifest.Manifest }
+        elseif ($null -ne $manifest.ModManifest) { $manifest.ModManifest }
+        else { throw "manifest 根元素既不是 Manifest 也不是 ModManifest：$manifestPath" }
+
+$modId = [string]$root.ID
+if ([string]::IsNullOrWhiteSpace($modId)) { throw "manifest 缺少 <ID>：$manifestPath" }
+
+$assemblies = @($root.Assemblies.Assembly | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($assemblies.Count -eq 0) { throw "manifest 缺少 <Assemblies> 或列表为空：$manifestPath" }
+
+$csproj = Join-Path $projectRoot "$modId.csproj"
+if (-not (Test-Path -LiteralPath $csproj)) {
+    throw "缺少工程文件：$csproj（csproj 文件名必须与 manifest 的 <ID> 一致）"
+}
+
+& $Dotnet build $csproj -c $Configuration
 if ($LASTEXITCODE -ne 0) {
     throw "构建失败，请先安装 .NET SDK，或用 -Dotnet 指定 dotnet.exe 完整路径。"
 }
 
-if (-not (Test-Path -LiteralPath $builtDll)) {
-    throw "缺少构建产物：$builtDll"
+# 工坊封面：优先 Content\preview.png，其次 Mod 根目录；-NoPreview 显式选择无图打包。
+$preview = $null
+foreach ($candidate in @((Join-Path $projectRoot "Content\preview.png"), (Join-Path $projectRoot "preview.png"))) {
+    if (Test-Path -LiteralPath $candidate) { $preview = $candidate; break }
 }
-if (-not (Test-Path -LiteralPath $preview)) {
-    throw "缺少工坊封面：$preview（请先放入 preview.png，建议 512x512 以上）。"
+if ($null -eq $preview -and -not $NoPreview) {
+    throw "缺少工坊封面：提供 Content\preview.png，或用 -NoPreview 显式选择无图打包（条目不显示横幅）。"
+}
+if ($null -eq $preview) {
+    Write-Host "无图模式：跳过 preview.png（条目不显示横幅）。"
 }
 
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $OutputDir = Join-Path $projectRoot ".workshop\$modId"
+}
 $staging = [System.IO.Path]::GetFullPath($OutputDir)
 $rootFull = [System.IO.Path]::GetFullPath($projectRoot)
 if (-not $staging.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -49,9 +77,27 @@ if (Test-Path -LiteralPath $staging) {
 }
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 
-Copy-Item -LiteralPath $builtDll -Destination (Join-Path $staging "BetterAppraisalExperience.dll")
-Copy-Item -LiteralPath (Join-Path $projectRoot "manifest.xml") -Destination (Join-Path $staging "manifest.xml")
-Copy-Item -LiteralPath $preview -Destination (Join-Path $staging "preview.png")
+# 复制 <Assemblies> 列出的全部 DLL（缺一个都算构建/声明不一致，停下）。
+foreach ($asm in $assemblies) {
+    $dll = Join-Path $projectRoot "bin\$Configuration\$asm"
+    if (-not (Test-Path -LiteralPath $dll)) {
+        throw "缺少构建产物：$dll（检查 csproj 输出路径与 AssemblyName）"
+    }
+    Copy-Item -LiteralPath $dll -Destination (Join-Path $staging $asm)
+}
+
+Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $staging "manifest.xml")
+if ($preview) {
+    Copy-Item -LiteralPath $preview -Destination (Join-Path $staging "preview.png")
+}
+
+# 精确命名的资源目录：游戏资源扫描不递归、目录名精确，存在才复制。
+foreach ($dir in @("Textures", "Sounds", "Localization", "LootTables", "Books")) {
+    $src = Join-Path $projectRoot $dir
+    if (Test-Path -LiteralPath $src) {
+        Copy-Item -LiteralPath $src -Destination (Join-Path $staging $dir) -Recurse
+    }
+}
 
 Write-Host "工坊内容目录已准备：$staging"
 Write-Host "下一步：运行 scripts\upload-workshop.ps1 生成上传配置（检查模式），核对后再发布。"
